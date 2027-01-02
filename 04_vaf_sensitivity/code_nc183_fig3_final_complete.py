@@ -287,6 +287,32 @@ def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
         "Untested" if ms == "Untested" else ("Defined Subtype" if (ms != "Unclassified" or gb == "High-Hyperdiploid") else "Unclassified (Tested)")
         for ms, gb in zip(clin["Molecular_Subtype_Clean"], clin["GBanding_Track"])
     ]
+    bio_exact, who_grp = [], []
+    for ms, gb in zip(clin["Molecular_Subtype_Clean"], clin["GBanding_Track"]):
+        ms_u = ms.upper()
+        if gb == "High-Hyperdiploid" or "HYPERDIPLOID" in ms_u:
+            bio_exact.append("High hyperdiploidy")
+            who_grp.append("High hyperdiploidy")
+        elif ms == "Untested":
+            bio_exact.append("B-ALL, NFC (Untested)")
+            who_grp.append("B-ALL, NFC (Untested)")
+        elif "ETV6" in ms_u and "RUNX1" in ms_u:
+            bio_exact.append(ms)
+            who_grp.append("ETV6::RUNX1 fusion")
+        elif any(k in ms_u for k in ["TCF3", "KMT2A", "BCR::ABL1", "BCR-ABL1", "IAMP21", "HYPODIPLOID"]):
+            bio_exact.append(ms)
+            who_grp.append("TCF3::PBX1 / KMT2A / BCR::ABL1")
+        elif any(k in ms_u for k in ["ZNF384", "MEF2D", "DUX4", "PAX5", "NUTM1", "MYC"]):
+            bio_exact.append(ms)
+            who_grp.append("Other defined genetic abnormalities")
+        elif ms in ["Unclassified", "B-ALL, NOS", "NOS"]:
+            bio_exact.append("B-ALL, NOS")
+            who_grp.append("B-ALL, NOS")
+        else:
+            bio_exact.append(ms)
+            who_grp.append("Other defined genetic abnormalities")
+    clin["Bio_Subtype_Exact"] = bio_exact
+    clin["WHO_HAEM5_Group"] = who_grp
 
     sub_df = pd.read_csv(require_file(SUB_TSV, "PyClone subclone summary"), sep="\t")
     sub_df["Sample_ID"] = sub_df["Sample_ID"].astype(str).str.strip()
@@ -555,7 +581,7 @@ def main() -> None:
     abl_eval["Abl_Align_4"] = abl_eval["Abl_Config_4Class"].map(map_abl_target).fillna(abl_eval["Abl_Config_4Class"])
 
     fig = plt.figure(figsize=(13.8, 15.6))
-    gs = gridspec.GridSpec(3, 2, height_ratios=[0.98, 0.96, 1.04], width_ratios=[1.05, 0.95], hspace=0.46, wspace=0.38)
+    gs = gridspec.GridSpec(3, 2, height_ratios=[0.98, 0.96, 1.04], width_ratios=[1.05, 0.95], hspace=0.54, wspace=0.38)
 
     # ---- 3a-3d preserved ----
     gs_3a = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=gs[0, 0], width_ratios=[0.92, 1.08], wspace=0.48)
@@ -609,25 +635,59 @@ def main() -> None:
     ax_3b.spines["top"].set_visible(False); ax_3b.spines["right"].set_visible(False)
     ax_3b.set_title(f"b  Raw VAF vs. Calibrated CCF (n = {len(mut_df)})", loc="left", fontsize=10.2, fontweight="bold", pad=12)
 
-    ax_3c = fig.add_subplot(gs[1, 0])
-    sub_cats = [("Defined Subtype", PALETTE["clonal"]), ("Unclassified (Tested)", PALETTE["unclass"]), ("Untested", PALETTE["untested"])]
-    ct_sub = np.array([[int(((df4["Strict_Subtype"] == s_lbl) & (df4["Config_4Class"] == cfg)).sum()) for cfg in CFG_4_ORDER] for s_lbl, _ in sub_cats])
+    gs_3c = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=gs[1, 0], width_ratios=[1.15, 0.85], wspace=0.45)
+    ax_3c1 = fig.add_subplot(gs_3c[0])
+    ax_3c2 = fig.add_subplot(gs_3c[1])
+
+    who_order = ["High hyperdiploidy", "ETV6::RUNX1 fusion", "TCF3::PBX1 / KMT2A / BCR::ABL1", "Other defined genetic abnormalities", "B-ALL, NOS"]
+    who_short = ["High hyperdiploidy", "ETV6::RUNX1 fusion", "TCF3::PBX1 / KMT2A / BCR::ABL1", "Other defined genetic abnormalities", "B-ALL, NOS"]
+    who_cols = [PALETTE["multi"], PALETTE["clonal"], "#8491B4", PALETTE["single"], PALETTE["neg"]]
+
+    df4_who = df4[df4["WHO_HAEM5_Group"].isin(who_order)].copy()
+    ct_sub = np.array([
+        [int(((df4_who["WHO_HAEM5_Group"] == sub_g) & (df4_who["Config_4Class"] == cfg)).sum()) for sub_g in who_order]
+        for cfg in CFG_4_ORDER
+    ])
     pv_sub_ffh, _ = exact_mc_rxc_ffh(ct_sub, n_sim=50000, seed=42)
-    x4 = np.arange(4); bottoms = np.zeros(4); ct_tots = ct_sub.sum(axis=0)
-    for r_i, (s_lbl, s_col) in enumerate(sub_cats):
-        pcts = 100.0 * ct_sub[r_i] / ct_tots
-        ax_3c.bar(x4, pcts, bottom=bottoms, width=0.40, color=s_col, edgecolor="white", lw=0.6, label=s_lbl)
-        for xi, cv_i, pv_i in zip(x4, ct_sub[r_i], pcts):
-            if pv_i >= 12.0:
-                ax_3c.text(xi, bottoms[xi] + pv_i / 2.0, f"{cv_i}/{ct_tots[xi]}\n({pv_i:.1f}%)", ha="center", va="center", fontsize=7.4, fontweight="bold", color="white" if s_lbl != "Untested" else PALETTE["dark_text"])
+
+    x5 = np.arange(5)
+    x4 = np.arange(4)
+    bottoms = np.zeros(5)
+    sub_tots = ct_sub.sum(axis=0)
+    cfg_short_lbls = ["SNV-neg", "Clonal-only", "Single-sub", "Multi-sub"]
+    for r_i, (c_lbl, c_col) in enumerate(zip(cfg_short_lbls, CFG_4_COLORS)):
+        pcts = 100.0 * ct_sub[r_i] / np.maximum(sub_tots, 1)
+        ax_3c1.bar(x5, pcts, bottom=bottoms, width=0.52, color=c_col, edgecolor="white", lw=0.6, label=c_lbl)
+        for xi, cv_i, pv_i in zip(x5, ct_sub[r_i], pcts):
+            if pv_i >= 14.0:
+                ax_3c1.text(xi, bottoms[xi] + pv_i / 2.0, f"{cv_i}", ha="center", va="center", fontsize=6.8, fontweight="bold", color="white" if r_i != 0 else PALETTE["dark_text"])
         bottoms += pcts
-    ax_3c.set_xticks(x4)
-    ax_3c.set_xticklabels([f"Panel SNV-\nnegative\n(n={ct_tots[0]})", f"Clonal-\nonly\n(n={ct_tots[1]})", f"Single-\nsubclone\n(n={ct_tots[2]})", f"Multi-\nsubclone\n(n={ct_tots[3]})"], fontsize=7.5, fontweight="bold")
-    ax_3c.set_ylim(0, 128); ax_3c.set_ylabel("Subtype Composition (%)", fontsize=8.6, fontweight="bold")
-    ax_3c.text(1.5, 103, f"Exact 3×4 FFH (n={len(df4)}): {format_pval(pv_sub_ffh)}", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
-    ax_3c.legend(loc="upper center", bbox_to_anchor=(0.5, 1.04), frameon=False, fontsize=7.2, ncol=3)
-    ax_3c.spines["top"].set_visible(False); ax_3c.spines["right"].set_visible(False)
-    ax_3c.set_title("c  Molecular Subtype Ascertainment", loc="left", fontsize=10.2, fontweight="bold", pad=12)
+    ax_3c1.set_xticks(x5)
+    ax_3c1.set_xticklabels([f"{lbl} (n={nt})" for lbl, nt in zip(who_short, sub_tots)], fontsize=6.2, fontweight="bold", rotation=28, ha="right", rotation_mode="anchor")
+    ax_3c1.set_ylim(0, 132)
+    ax_3c1.set_ylabel("Clonal Configuration (%)", fontsize=8.2, fontweight="bold")
+    ax_3c1.text(2.0, 103, f"Exact 4×5 FFH (n={len(df4_who)}): {format_pval(pv_sub_ffh)}", ha="center", va="bottom", fontsize=7.0, fontweight="bold")
+    ax_3c1.legend(loc="upper center", bbox_to_anchor=(0.5, 1.06), frameon=False, fontsize=6.2, ncol=2, columnspacing=0.8, handlelength=1.1)
+    ax_3c1.spines["top"].set_visible(False); ax_3c1.spines["right"].set_visible(False)
+    ax_3c1.set_title("c  WHO-HAEM5 Subtype & Clonal Architecture", loc="left", fontsize=9.8, fontweight="bold", pad=12)
+
+    df_pos_who = df4_who[df4_who["Config_4Class"].isin(CFG_POS_ORDER)].copy()
+    neff_who_grps = [df_pos_who.loc[df_pos_who["WHO_HAEM5_Group"] == g, "Effective_Mutation_Clusters"].dropna().values for g in who_order]
+    _, p_neff_who = stats.kruskal(*neff_who_grps)
+    bp_c = ax_3c2.boxplot(neff_who_grps, positions=x5, widths=0.45, patch_artist=True, showfliers=False, medianprops=dict(color="#0F172A", linewidth=1.3))
+    for patch, col in zip(bp_c["boxes"], who_cols):
+        patch.set_facecolor(col); patch.set_alpha(0.35); patch.set_edgecolor(col)
+    rng_c = np.random.default_rng(42)
+    for i, (vals, col) in enumerate(zip(neff_who_grps, who_cols)):
+        ax_3c2.scatter(rng_c.normal(i, 0.06, len(vals)), vals, color=col, s=14, alpha=0.88, zorder=3)
+    ymax_c = max(np.max(g) for g in neff_who_grps)
+    ax_3c2.set_xticks(x5)
+    ax_3c2.set_xticklabels([f"{lbl} (n={len(g)})" for lbl, g in zip(who_short, neff_who_grps)], fontsize=6.0, fontweight="bold", rotation=28, ha="right", rotation_mode="anchor")
+    ax_3c2.set_ylim(0.75, ymax_c * 1.28)
+    ax_3c2.set_ylabel(f"exp(H), SNV-pos (n={len(df_pos_who)})", fontsize=7.8, fontweight="bold")
+    ax_3c2.text(2.0, ymax_c * 1.07, f"Kruskal–Wallis\n{format_pval(p_neff_who)}", ha="center", va="bottom", fontsize=6.9, fontweight="bold")
+    ax_3c2.spines["top"].set_visible(False); ax_3c2.spines["right"].set_visible(False)
+    print(f"WHO-HAEM5 3c stats: n={len(df4_who)}, FFH P={pv_sub_ffh:.4f} | SNV-pos n={len(df_pos_who)}, exp(H) KW P={p_neff_who:.4f}")
 
     ax_3d = fig.add_subplot(gs[1, 1])
     mrd_df4 = df4[df4["Dual_MRD_Pos"].notna()].copy()
@@ -769,7 +829,7 @@ def main() -> None:
     # ---- Source Data Excel (6 plot sheets + 4 subclone metrics vs outcome sheets) ----
     s3a_df = df[["Sample_ID", "Panel_SNV_Status", "Clonal_Arch_Status", "Config_4Class", "Total_SNVs_Clean", "Total_SNVs_PyClone", "Subclonal_Mutation_Count", "Total_Clusters", "Subclone_Count", "Shannon_Mut_Weighted_H", "Effective_Mutation_Clusters", "Any_Subclone"]].copy()
     s3b_df = mut_df[["sample_id", "gene", "chromosome", "position", "VAF_Clean", "CCF_Clean", "CCF_Shift", "cluster_id", "Clonal_Status_Clean"]].copy()
-    s3c_df = df4[["Sample_ID", "Panel_SNV_Status", "Config_4Class", "Strict_Subtype", "Molecular_Subtype_Clean", "GBanding_Track"]].copy()
+    s3c_df = df4_who[["Sample_ID", "Panel_SNV_Status", "Config_4Class", "WHO_HAEM5_Group", "Bio_Subtype_Exact", "Molecular_Subtype_Clean", "GBanding_Track", "Total_SNVs_PyClone", "Effective_Mutation_Clusters"]].copy()
     s3d_df = df4[["Sample_ID", "Panel_SNV_Status", "Config_4Class", "MRD_Flow", "MRD_VDJ", "Dual_MRD_Pos"]].copy()
     s3e_df = abl_eval[["Full_Sample_ID", "Full_Align_4", "Abl_Align_4", "Full_Retained_SNVs", "Abl_Retained_SNVs"]].copy()
     s3f_df = pd.DataFrame(f_rows_3f)
@@ -786,7 +846,7 @@ def main() -> None:
     for sn, st, sdf in [
         ("Fig3a_Configs_EffClusters", "Fig. 3a: Dual-Track Configurations (n=87) & Effective Mutation Clusters", s3a_df),
         ("Fig3b_VAF_vs_CCF", "Fig. 3b: Raw VAF vs Cluster-Assigned Calibrated CCF", s3b_df),
-        ("Fig3c_Subtype_Configs", f"Fig. 3c: Strict Subtype Across 4 Evaluable Configurations (Exact 3x4 FFH {format_pval(pv_sub_ffh)})", s3c_df),
+        ("Fig3c_Subtype_Configs", f"Fig. 3c: WHO-HAEM5 Subtype vs Clonal Configurations (n={len(df4_who)}, FFH {format_pval(pv_sub_ffh)}) & exp(H) (n={len(df_pos_who)}, KW {format_pval(p_neff_who)})", s3c_df),
         ("Fig3d_Configs_DualMRD", f"Fig. 3d: Day 46 Dual MRD Across 4 Evaluable Configurations (Exact 2x4 FFH {format_pval(pv_mrd_ffh)})", s3d_df),
         ("Fig3e_Ablation_Transitions", f"Fig. 3e: Low-VAF Ablation Alluvial Transitions (n={n_flow}; {n_chg_pos}/64 pos changed)", s3e_df),
         ("Fig3f_Ablation_MRD_Compare", f"Fig. 3f: Uniform 4-Group Dual MRD Before ({format_pval(pv_full_4)}) vs After ({format_pval(pv_abl_4)}) Ablation", s3f_df),
