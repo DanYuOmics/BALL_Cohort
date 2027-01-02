@@ -3,16 +3,16 @@
 code_nc206_fig6_final_v3.py
 Finalized 3x2 Main Figure 6 (6a-6f) and SourceData_Fig6_Complete.xlsx.
 
-Updates in v3:
-  - 6b: All markers solidly filled in navy (#3C5488); circle = Dual MRD, square = Blina/HSCT.
-        All P values right-aligned (red if P < 0.05, black if P >= 0.05).
-  - 6c: Added horizontal padding between risk-table strata labels and t=0 counts.
-  - 6e: Renamed title (removed 'Stepwise'); removed 'Tier 1-3' labels and 3-color encoding.
-        Directly labeled x-axis steps; colored strictly by cohort (Discovery vs NOPHO).
-        NOPHO Tier 1 now reads Baseline_NCI_HR (age-based NCI risk proxy: 1/10 -> 1/10 -> 4/10).
-  - 6f: Restored Subtyped EFS definition (excludes Untested/Unknown, retains Unclassified;
-        n=52, 4/20 vs 0/32, OR*=17.73, Fisher P=0.0179). Grouped cleanly into 3 labeled blocks:
-        Survival associations (Cox HR), Binary clinical outcomes (OR*), and External relapse (OR*).
+Updates in this revision:
+  - 6c: Side-by-side Kaplan-Meier plots with risk tables:
+        Left: Full discovery cohort (n=82);
+        Right: WHO-HAEM5-classified cohort (n=62, integrating G-banding HHD;
+        WHO-HAEM5-stratified log-rank P).
+  - 6e: Within-WHO-HAEM5 subtype event/relapse stratification:
+        Left: Discovery EFS event rates across the 5 WHO-HAEM5 groups (CMH stratified P);
+        Right: External NOPHO ALL 2008 ETV6::RUNX1 fusion relapse rates (n=223, Fisher P).
+  - 6f: Unified WHO-HAEM5-classified EFS (n=62; Cox HR + WHO-stratified log-rank P)
+        and external NOPHO ETV6::RUNX1 relapse (n=223; OR* + Fisher P).
 
 Code annotations are written in English for journal submission reproducibility.
 """
@@ -100,9 +100,13 @@ DAYS_PER_MONTH = 30.4375
 LANDMARK_MONTHS = 46.0 / DAYS_PER_MONTH
 N_BOOT = 2000
 
-FAV_SUBTYPES = {"ETV6::RUNX1", "ETV6-RUNX1", "DUX4-REARRANGED", "NUTM1-REARRANGED", "HYPERDIPLOID", "HIGH-HYPERDIPLOID", "HHD"}
-UNK_SUBTYPES = {"", "UNTESTED", "UNCLASSIFIED", "UNCLASSIFIED BCP-ALL", "NONE OF THE ABOVE", "NAN", "NONE", "UNKNOWN"}
-UNTESTED_ONLY = {"", "UNTESTED", "UNKNOWN", "NAN"}
+WHO_ORDER = [
+    "High hyperdiploidy",
+    "ETV6::RUNX1 fusion",
+    "TCF3::PBX1 / KMT2A / BCR::ABL1",
+    "Other defined genetic abnormalities",
+    "B-ALL, NOS",
+]
 
 PAL = {
     "navy": "#3C5488",
@@ -197,6 +201,28 @@ def compute_strict_dual_mrd(vdj: pd.Series, flow: pd.Series) -> pd.Series:
     return pd.Series(out, index=vdj.index, dtype=float)
 
 
+def map_who_haem5(mol_series: pd.Series, gband_series: pd.Series | None = None) -> list[str]:
+    """Map molecular subtype and optional G-banding ploidy to official WHO-HAEM5 categories."""
+    if gband_series is None:
+        gband_series = pd.Series([""] * len(mol_series), index=mol_series.index)
+    out = []
+    for ms, gb in zip(mol_series.fillna(""), gband_series.fillna("")):
+        ms_s, ms_u, gb_s = str(ms).strip(), str(ms).strip().upper(), str(gb).strip().lower()
+        if "high-hyperdiploid" in gb_s or "51-67" in gb_s or "HYPERDIPLOID" in ms_u or ms_u == "HHD":
+            out.append("High hyperdiploidy")
+        elif ms_s in ["", "Untested", "Unknown", "nan", "None", "NA"]:
+            out.append("B-ALL, NFC (Untested)")
+        elif "ETV6" in ms_u and "RUNX1" in ms_u:
+            out.append("ETV6::RUNX1 fusion")
+        elif any(k in ms_u for k in ["TCF3", "KMT2A", "BCR::ABL1", "BCR-ABL1", "IAMP21", "HYPODIPLOID"]):
+            out.append("TCF3::PBX1 / KMT2A / BCR::ABL1")
+        elif any(k in ms_u for k in ["UNCLASSIFIED", "NOS", "NONE OF THE ABOVE", "B-OTHER"]):
+            out.append("B-ALL, NOS")
+        else:
+            out.append("Other defined genetic abnormalities")
+    return out
+
+
 def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float, float]:
     if n <= 0:
         return 0.0, 0.0, 0.0
@@ -213,6 +239,48 @@ def or_haldane(a: int, b: int, c: int, d: int) -> tuple[float, float, float, flo
     orr = (aa * dd) / (bb * cc)
     se = math.sqrt(1.0 / aa + 1.0 / bb + 1.0 / cc + 1.0 / dd)
     return float(orr), float(math.exp(math.log(orr) - 1.96 * se)), float(math.exp(math.log(orr) + 1.96 * se)), float(p_f)
+
+
+def cmh_2x2(df_in: pd.DataFrame, x_col: str, y_col: str, strata_col: str) -> tuple[float, float]:
+    """Stratified 2x2 Cochran-Mantel-Haenszel test across WHO-HAEM5 strata."""
+    num_chi = var_chi = 0.0
+    for _, sub in df_in.groupby(strata_col):
+        a = float(((sub[x_col] == 1) & (sub[y_col] == 1.0)).sum())
+        b = float(((sub[x_col] == 1) & (sub[y_col] == 0.0)).sum())
+        c = float(((sub[x_col] == 0) & (sub[y_col] == 1.0)).sum())
+        d = float(((sub[x_col] == 0) & (sub[y_col] == 0.0)).sum())
+        n = a + b + c + d
+        if n <= 1.0 or min(a + b, c + d, a + c, b + d) == 0.0:
+            continue
+        num_chi += a - (a + b) * (a + c) / n
+        var_chi += ((a + b) * (c + d) * (a + c) * (b + d)) / (n * n * (n - 1.0))
+    if var_chi <= 0:
+        return np.nan, np.nan
+    chi2 = (num_chi ** 2) / var_chi
+    return float(chi2), float(stats.chi2.sf(chi2, df=1))
+
+
+def stratified_logrank_binary(df_in: pd.DataFrame, t_col: str, e_col: str, x_col: str, strata_col: str) -> tuple[float, float]:
+    """Stratified 2-group log-rank test across WHO-HAEM5 strata."""
+    o_minus_e = var_sum = 0.0
+    for _, sub in df_in.groupby(strata_col):
+        t = sub[t_col].to_numpy(float)
+        e = sub[e_col].to_numpy(float)
+        x = sub[x_col].to_numpy(int)
+        for tau in np.unique(t[e == 1.0]):
+            at_risk = t >= tau
+            n_j = float(np.sum(at_risk))
+            d_j = float(np.sum((t == tau) & (e == 1.0)))
+            if n_j <= 1.0 or d_j == 0.0:
+                continue
+            n1 = float(np.sum(at_risk & (x == 1)))
+            d1 = float(np.sum((t == tau) & (e == 1.0) & (x == 1)))
+            o_minus_e += d1 - d_j * (n1 / n_j)
+            var_sum += (d_j * (n_j - d_j) * n1 * (n_j - n1)) / (n_j * n_j * (n_j - 1.0))
+    if var_sum <= 0:
+        return np.nan, np.nan
+    chi2 = (o_minus_e ** 2) / var_sum
+    return float(chi2), float(stats.chi2.sf(chi2, df=1))
 
 
 def fit_survival_pair(df_ev: pd.DataFrame, t_col: str, e_col: str, g_col: str):
@@ -239,60 +307,73 @@ def fit_survival_pair(df_ev: pd.DataFrame, t_col: str, e_col: str, g_col: str):
     return hr, lo, hi, p_lr
 
 
-def plot_km_with_risk_table(ax_km, ax_rt, df_ev: pd.DataFrame, t_col: str, e_col: str, g_col: str, title: str, xlabel: str):
+def plot_km_with_risk_table(
+    ax_km, ax_rt, df_ev: pd.DataFrame, t_col: str, e_col: str, g_col: str,
+    title: str, xlabel: str, p_override: float | None = None, p_label: str = "Log-rank",
+    show_ylabel: bool = True, compact: bool = False,
+):
     if not HAS_LIFELINES:
         raise RuntimeError("lifelines is required for validated KaplanMeierFitter plotting.")
     neg_df = df_ev[df_ev[g_col] == 1]
     pos_df = df_ev[df_ev[g_col] == 0]
     hr, lo, hi, p_lr = fit_survival_pair(df_ev, t_col, e_col, g_col)
+    p_disp = p_override if (p_override is not None and np.isfinite(p_override)) else p_lr
 
     kmf_neg = KaplanMeierFitter()
     kmf_neg.fit(
         neg_df[t_col], event_observed=neg_df[e_col],
-        label=f"Panel SNV/InDel-negative (n={len(neg_df)}, ev={int(neg_df[e_col].sum())})",
+        label=f"SNV/InDel− (n={len(neg_df)}, ev={int(neg_df[e_col].sum())})",
     )
     kmf_neg.plot_survival_function(
-        ax=ax_km, ci_show=False, show_censors=True, color=PAL["terracotta"], lw=2.1,
-        censor_styles={"marker": "|", "ms": 6, "mew": 1.1},
+        ax=ax_km, ci_show=False, show_censors=True, color=PAL["terracotta"], lw=2.0,
+        censor_styles={"marker": "|", "ms": 5.5, "mew": 1.0},
     )
     kmf_pos = KaplanMeierFitter()
     kmf_pos.fit(
         pos_df[t_col], event_observed=pos_df[e_col],
-        label=f"Panel SNV/InDel-positive (n={len(pos_df)}, ev={int(pos_df[e_col].sum())})",
+        label=f"SNV/InDel+ (n={len(pos_df)}, ev={int(pos_df[e_col].sum())})",
     )
     kmf_pos.plot_survival_function(
-        ax=ax_km, ci_show=False, show_censors=True, color=PAL["navy"], lw=2.1,
-        censor_styles={"marker": "|", "ms": 6, "mew": 1.1},
+        ax=ax_km, ci_show=False, show_censors=True, color=PAL["navy"], lw=2.0,
+        censor_styles={"marker": "|", "ms": 5.5, "mew": 1.0},
     )
     max_t = float(df_ev[t_col].max())
     ax_km.set_xlim(-2.2, max_t + 2.0)
     ax_km.set_ylim(0.54, 1.04)
     ax_km.set_yticks([0.6, 0.7, 0.8, 0.9, 1.0])
     ax_km.set_yticklabels(["60", "70", "80", "90", "100"])
-    ax_km.set_ylabel("Event-free survival (%)", fontsize=8.8, fontweight="bold")
-    ax_km.legend(loc="lower left", fontsize=7.4, frameon=True, facecolor="white", edgecolor="#E2E8F0")
-    hr_txt = f"Cox HR = {hr:.2f} ({lo:.2f}–{hi:.2f})\n" if np.isfinite(hr) else ""
+    if show_ylabel:
+        ax_km.set_ylabel("Event-free survival (%)", fontsize=8.4, fontweight="bold")
+    else:
+        ax_km.set_ylabel("")
+    ax_km.legend(loc="lower left", fontsize=6.4 if compact else 7.2, frameon=True, facecolor="white", edgecolor="#E2E8F0")
+    hr_txt = f"HR={hr:.2f} ({lo:.2f}–{hi:.2f})\n" if np.isfinite(hr) else ""
     ax_km.text(
-        0.98, 0.08,
-        f"{hr_txt}Log-rank P = {p_lr:.4f}" if np.isfinite(p_lr) else "Log-rank P = N/A",
-        ha="right", va="bottom", transform=ax_km.transAxes, fontsize=7.9, fontweight="bold", color=PAL["dark"],
+        0.03, 0.28,
+        f"{hr_txt}{p_label} P={p_disp:.4f}" if np.isfinite(p_disp) else f"{p_label} P=N/A",
+        ha="left", va="bottom", transform=ax_km.transAxes,
+        fontsize=6.6 if compact else 7.6, fontweight="bold",
+        color=PAL["sig_red"] if (np.isfinite(p_disp) and p_disp < 0.05) else PAL["dark"],
     )
-    ax_km.set_title(title, loc="left", fontsize=9.8, fontweight="bold", pad=8)
-    plt.setp(ax_km.get_xticklabels(), visible=False)
+    ax_km.set_title(title, loc="left", fontsize=8.6 if compact else 9.6, fontweight="bold", pad=8)
+    ax_km.set_xlabel(""); plt.setp(ax_km.get_xticklabels(), visible=False)
 
-    ticks = np.arange(0, max_t + 1, 12)
+    ticks = np.arange(0, max_t + 1, 24 if compact else 12)
     ax_rt.set_xlim(-2.2, max_t + 2.0)
     ax_rt.set_yticks([0, 1])
-    ax_rt.set_yticklabels(["Panel SNV/InDel-\npositive", "Panel SNV/InDel-\nnegative"], fontsize=7.2, fontweight="bold")
+    if show_ylabel:
+        ax_rt.set_yticklabels(["SNV/InDel+", "SNV/InDel−"], fontsize=6.8, fontweight="bold")
+    else:
+        ax_rt.set_yticklabels(["", ""])
     for t in ticks:
-        ax_rt.text(t, 1, str(int((neg_df[t_col] >= t).sum())), ha="center", va="center", fontsize=8.0, color=PAL["terracotta"], fontweight="bold")
-        ax_rt.text(t, 0, str(int((pos_df[t_col] >= t).sum())), ha="center", va="center", fontsize=8.0, color=PAL["navy"], fontweight="bold")
+        ax_rt.text(t, 1, str(int((neg_df[t_col] >= t).sum())), ha="center", va="center", fontsize=7.4, color=PAL["terracotta"], fontweight="bold")
+        ax_rt.text(t, 0, str(int((pos_df[t_col] >= t).sum())), ha="center", va="center", fontsize=7.4, color=PAL["navy"], fontweight="bold")
     ax_rt.set_ylim(-0.6, 1.6)
     ax_rt.set_xticks(ticks)
-    ax_rt.set_xlabel(xlabel, fontsize=8.4, fontweight="bold")
+    ax_rt.set_xlabel(xlabel, fontsize=7.8 if compact else 8.4, fontweight="bold")
     for sp in ["top", "right", "left"]:
         ax_rt.spines[sp].set_visible(False)
-    ax_rt.tick_params(axis="y", length=0, pad=12)
+    ax_rt.tick_params(axis="y", length=0, pad=8)
     return hr, lo, hi, p_lr
 
 
@@ -325,7 +406,7 @@ def rank_biserial_boot(g1: np.ndarray, g0: np.ndarray, is_binary: bool, rng: np.
 
 
 def load_full_cohort() -> pd.DataFrame:
-    """Load updated clinical workbook with timing columns, NCI risk, subtype, and clean-QC SNV status."""
+    """Load updated clinical workbook with timing columns, WHO-HAEM5 group, and clean-QC SNV status."""
     clin = pd.read_excel(CLIN_XLSX, sheet_name="Clinical_metadata")
     clin["Patient_ID"] = clin["Patient_ID"].astype(str).str.strip()
     assert clin["Patient_ID"].is_unique
@@ -346,17 +427,7 @@ def load_full_cohort() -> pd.DataFrame:
     df["EFS_Month"] = pd.to_numeric(clin["EFS_Month"], errors="coerce")
     df["Event_bin"] = clin["Event"].astype(str).str.strip().map({"1": 1.0, "0": 0.0, "1.0": 1.0, "0.0": 0.0})
     df["Landmark_EFS_Month"] = df["EFS_Month"] - LANDMARK_MONTHS
-
-    age_m = pd.to_numeric(clin["Age_at_Diagnosis_Months"], errors="coerce")
-    wbc = pd.to_numeric(clin["WBC"], errors="coerce")
-    df["NCI_HR"] = ((age_m >= 120.0) | (age_m < 12.0) | (wbc >= 50.0)).astype(int)
-
-    mol_raw = clin["WHO_ICC_Molecular_Subtype"].fillna("").astype(str).str.strip().str.upper()
-    gp_raw = clin["Clinical_G_Banding_Ploidy_Status"].fillna("").astype(str).str.strip().str.lower()
-    is_hhd = gp_raw.str.contains("high-hyperdiploid|51-67", regex=True)
-    # Molecularly subtyped = tested (retains Unclassified/NOS, excludes Untested/Unknown)
-    df["Subtype_Tested"] = ~mol_raw.isin(UNTESTED_ONLY)
-    df["NonFav_Subtype"] = (~mol_raw.isin(FAV_SUBTYPES)) & (~mol_raw.isin(UNK_SUBTYPES)) & (~is_hhd)
+    df["WHO_HAEM5_Group"] = map_who_haem5(clin["WHO_ICC_Molecular_Subtype"], clin["Clinical_G_Banding_Ploidy_Status"])
 
     # Authoritative Panel SNV/InDel status aligned with Fig. 2 & Fig. 3 (clean QC; DDN24002785 = Pos)
     clean_mut = pd.read_csv(PANEL_CLEAN_TSV, sep="\t", low_memory=False)
@@ -440,7 +511,6 @@ def main() -> None:
     c_m = int(((chk84["Panel_SNV_Neg"] == 0) & (chk84["Dual_MRD_bin"] == 1)).sum())
     d_m = int(((chk84["Panel_SNV_Neg"] == 0) & (chk84["Dual_MRD_bin"] == 0)).sum())
     or_mrd, lo_mrd, hi_mrd, p_mrd = or_haldane(a_m, b_m, c_m, d_m)
-    print(f"[Audit Panel87 x Dual MRD] SNV-neg: {a_m}/{a_m+b_m}, SNV-pos: {c_m}/{c_m+d_m}, OR={or_mrd:.2f} ({lo_mrd:.2f}-{hi_mrd:.2f}), Fisher P={p_mrd:.6f}")
 
     all_specs = [
         ("DNA", "Panel_SNV_Neg", "Panel SNV/InDel-negative (n=87)", True),
@@ -463,54 +533,34 @@ def main() -> None:
     t_esc_5 = t_esc_all[t_esc_all["Column"].isin(keep_cols)].set_index("Column").loc[keep_cols].reset_index()
 
     ev87 = df[(df["In_Panel87"] == 1) & df["EFS_Month"].notna() & df["Event_bin"].notna()].copy()
+    ev_who = ev87[ev87["WHO_HAEM5_Group"].isin(WHO_ORDER)].copy()
     mrd_neg = df[
         (df["Dual_MRD_bin"] == 0.0) & df["EFS_Month"].notna() & df["Event_bin"].notna() & (df["EFS_Month"] > LANDMARK_MONTHS)
     ].copy()
     lm72 = mrd_neg[mrd_neg["In_Panel87"] == 1].copy()
 
-    # NOPHO duplicate conflict audit & Baseline_NCI_HR (age-based proxy)
+    # NOPHO ALL 2008 external cohort
     master = pd.read_csv(MASTER_NOPHO_TSV, sep="\t", low_memory=False)
     p242 = pd.read_csv(P242_TSV, sep="\t", low_memory=False)
     nm_raw = master[master["Cohort"] == "NOPHO_ALL2008"].copy()
     np_raw = p242[p242["Cohort"] == "NOPHO_ALL2008"].copy()
-    assert (nm_raw.groupby("Patient_ID")["Relapse_Event"].nunique(dropna=True) <= 1).all(), "Conflicting Relapse_Event in NOPHO duplicates"
-    assert (np_raw.groupby("Patient_ID")["Panel242_Negative"].nunique(dropna=True) <= 1).all(), "Conflicting Panel242_Negative in NOPHO duplicates"
+    assert (nm_raw.groupby("Patient_ID")["Relapse_Event"].nunique(dropna=True) <= 1).all()
+    assert (np_raw.groupby("Patient_ID")["Panel242_Negative"].nunique(dropna=True) <= 1).all()
     nv = nm_raw.drop_duplicates("Patient_ID", keep="first").merge(
         np_raw.drop_duplicates("Patient_ID", keep="first")[["Patient_ID", "Panel242_Negative"]],
         on="Patient_ID", how="left",
     )
     nv = nv[nv["Panel242_Negative"].notna() & nv["Relapse_Event"].isin([0, 1])].copy()
-    nv["NCI_Age_HR"] = pd.to_numeric(nv["Baseline_NCI_HR"], errors="coerce").fillna(0).astype(int)
-
-    # Event capture data for Panel 6e
-    e_d = max(int(ev87["Event_bin"].sum()), 1)
-    d_c1 = ev87["NCI_HR"] == 1
-    d_c2 = d_c1 | ev87["NonFav_Subtype"]
-    d_c3 = d_c2 | (ev87["Panel_SNV_Neg"] == 1)
-    d_rows = []
-    for step_lbl, mask in [("NCI HR", d_c1), ("+Subtype", d_c2), ("+Panel-\nneg", d_c3)]:
-        k = int(ev87.loc[mask, "Event_bin"].sum())
-        d_rows.append({"Cohort": "Discovery (Panel87)", "Step": step_lbl.replace("\n", ""), "Events_Captured": k, "Total_Events": e_d, "Capture_Pct": 100.0 * k / e_d})
-
-    e_n = max(int(nv["Relapse_Event"].sum()), 1)
-    sub_n = nv["Molecular_Subtype"].fillna("").astype(str).str.strip().str.upper()
-    nonfav_n = (~sub_n.isin(FAV_SUBTYPES)) & (~sub_n.isin(UNK_SUBTYPES))
-    n_c1 = nv["NCI_Age_HR"] == 1
-    n_c2 = n_c1 | nonfav_n
-    n_c3 = n_c2 | (nv["Panel242_Negative"] == 1)
-    n_rows = []
-    for step_lbl, mask in [("Age-based\nNCI HR", n_c1), ("+Subtype", n_c2), ("+Panel-\nneg", n_c3)]:
-        k = int(nv.loc[mask, "Relapse_Event"].sum())
-        n_rows.append({"Cohort": "NOPHO ALL 2008", "Step": step_lbl.replace("\n", " "), "Events_Captured": k, "Total_Events": e_n, "Capture_Pct": 100.0 * k / e_n})
-    cap_df = pd.DataFrame(d_rows + n_rows)
+    nv["WHO_HAEM5_Group"] = map_who_haem5(nv["Molecular_Subtype"])
+    nv_etv6 = nv[nv["WHO_HAEM5_Group"] == "ETV6::RUNX1 fusion"].copy()
 
     # =========================================================================
     # Build Clean 3 x 2 Layout (NO overall suptitle)
     # =========================================================================
-    fig = plt.figure(figsize=(14.6, 14.2), dpi=300)
-    gs = gridspec.GridSpec(3, 2, height_ratios=[1.05, 0.96, 1.00], width_ratios=[1.06, 1.04], hspace=0.46, wspace=0.38)
+    fig = plt.figure(figsize=(15.0, 14.8), dpi=300)
+    gs = gridspec.GridSpec(3, 2, height_ratios=[1.02, 0.98, 1.06], width_ratios=[1.10, 0.96], hspace=0.50, wspace=0.34)
 
-    # ---- 6a: Swimmer plot (unchanged from v2) ----
+    # ---- 6a: Swimmer plot ----
     ax_a = fig.add_subplot(gs[0, 0])
     sw = df[df["EFS_Month"].notna() & df["Event_bin"].isin([0, 1])].copy()
     sw["ord"] = sw["Dual_MRD_bin"].fillna(-1.0)
@@ -552,7 +602,7 @@ def main() -> None:
     ax_a.set_xlabel("Time from diagnosis (months)", fontsize=8.6, fontweight="bold")
     ax_a.set_title("a  Discovery clinical courses & treatment timing", loc="left", fontsize=10.0, fontweight="bold", pad=10)
 
-    # ---- 6b: All SOLID filled navy markers; circle = Dual MRD, square = Blina/HSCT ----
+    # ---- 6b: Key baseline features vs early MRD & escalation ----
     ax_b = fig.add_subplot(gs[0, 1])
     y_lbls_5 = [
         "Panel SNV/InDel-\nnegative (n=87)",
@@ -569,28 +619,17 @@ def main() -> None:
             rv, lo, hi, pv, qv = float(r["r"]), float(r["CI_Low"]), float(r["CI_High"]), float(r["P"]), float(r["BH_FDR_12"])
             is_nom = np.isfinite(pv) and pv < 0.05
             is_q = np.isfinite(qv) and qv < 0.05
-            ax_b.errorbar(
-                rv, y_base + dy, xerr=[[max(0.0, rv - lo)], [max(0.0, hi - rv)]],
-                fmt="none", ecolor=PAL["navy"], elinewidth=1.4, capsize=3.0, zorder=2,
-            )
-            ax_b.scatter(
-                rv, y_base + dy, s=48, marker=mk,
-                facecolor=PAL["navy"], edgecolor=PAL["navy"], linewidths=1.0, zorder=3,
-            )
+            ax_b.errorbar(rv, y_base + dy, xerr=[[max(0.0, rv - lo)], [max(0.0, hi - rv)]],
+                          fmt="none", ecolor=PAL["navy"], elinewidth=1.4, capsize=3.0, zorder=2)
+            ax_b.scatter(rv, y_base + dy, s=48, marker=mk, facecolor=PAL["navy"], edgecolor=PAL["navy"], linewidths=1.0, zorder=3)
             p_txt = f"P={pv:.1e}" if pv < 0.001 else f"P={pv:.3f}"
             if is_q:
                 p_txt += " (q<0.05)"
-            ax_b.text(
-                1.03, y_base + dy, p_txt,
-                va="center", ha="left", fontsize=7.0,
-                fontweight="bold" if is_nom else "normal",
-                color=PAL["sig_red"] if is_nom else PAL["dark"],
-            )
+            ax_b.text(1.03, y_base + dy, p_txt, va="center", ha="left", fontsize=7.0,
+                      fontweight="bold" if is_nom else "normal", color=PAL["sig_red"] if is_nom else PAL["dark"])
     ax_b.set_yticks(ys_b)
     ax_b.set_yticklabels(y_lbls_5, fontsize=8.0, fontweight="bold", color=PAL["dark"])
-    ax_b.set_xlim(-1.02, 1.66)
-    ax_b.set_xticks([-1.0, -0.5, 0.0, 0.5, 1.0])
-    ax_b.set_ylim(-0.65, len(keep_cols) - 0.35)
+    ax_b.set_xlim(-1.02, 1.66); ax_b.set_xticks([-1.0, -0.5, 0.0, 0.5, 1.0]); ax_b.set_ylim(-0.65, len(keep_cols) - 0.35)
     ax_b.set_xlabel("Rank-biserial r (95% bootstrap CI)", fontsize=8.6, fontweight="bold")
     leg_b = [
         Line2D([0], [0], marker="o", color="w", markerfacecolor=PAL["navy"], markeredgecolor=PAL["navy"], markersize=6.4, label="Day 46 Dual MRD"),
@@ -599,17 +638,25 @@ def main() -> None:
     ax_b.legend(handles=leg_b, loc="upper center", bbox_to_anchor=(0.45, -0.17), ncol=2, frameon=False, fontsize=7.4)
     ax_b.set_title("b  Key baseline features vs early MRD & escalation", loc="left", fontsize=10.0, fontweight="bold", pad=10)
 
-    # ---- 6c: Discovery EFS KM + padded risk table ----
-    gs_c = gridspec.GridSpecFromSubplotSpec(2, 1, subplot_spec=gs[1, 0], height_ratios=[3.2, 1.35], hspace=0.24)
+    # ---- 6c: Side-by-side Discovery EFS KM (Left: Full n=82; Right: WHO-HAEM5-classified n=62) ----
+    gs_row1 = gridspec.GridSpecFromSubplotSpec(1, 2, subplot_spec=gs[1, :], width_ratios=[1.45, 0.65], wspace=0.24); gs_c = gridspec.GridSpecFromSubplotSpec(2, 2, subplot_spec=gs_row1[0], height_ratios=[3.2, 1.30], hspace=0.26, wspace=0.18)
     hr_c, lo_c, hi_c, plr_c = plot_km_with_risk_table(
-        fig.add_subplot(gs_c[0]), fig.add_subplot(gs_c[1]),
+        fig.add_subplot(gs_c[0, 0]), fig.add_subplot(gs_c[1, 0]),
         ev87, "EFS_Month", "Event_bin", "Panel_SNV_Neg",
-        "c  Exploratory EFS by panel mutation status (discovery cohort)",
-        "Time from diagnosis (months)",
+        f"c  Full cohort (n={len(ev87)})", "Months from Dx",
+        show_ylabel=True, compact=True,
+    )
+    _, p_who_lr_strat = stratified_logrank_binary(ev_who, "EFS_Month", "Event_bin", "Panel_SNV_Neg", "WHO_HAEM5_Group")
+    hr_who, lo_who, hi_who, _ = plot_km_with_risk_table(
+        fig.add_subplot(gs_c[0, 1]), fig.add_subplot(gs_c[1, 1]),
+        ev_who, "EFS_Month", "Event_bin", "Panel_SNV_Neg",
+        f"WHO-HAEM5-classified (n={len(ev_who)})", "Months from Dx",
+        p_override=p_who_lr_strat, p_label="WHO-strat. LR",
+        show_ylabel=False, compact=True,
     )
 
-    # ---- 6d: NOPHO relapse dot plot (unchanged from v2) ----
-    ax_d = fig.add_subplot(gs[1, 1])
+    # ---- 6d: NOPHO relapse dot plot ----
+    ax_d = fig.add_subplot(gs_row1[1])
     n_neg, n_pos = nv[nv["Panel242_Negative"] == 1], nv[nv["Panel242_Negative"] == 0]
     a_n, b_n = int((n_neg["Relapse_Event"] == 1).sum()), int((n_neg["Relapse_Event"] == 0).sum())
     c_n, d_n = int((n_pos["Relapse_Event"] == 1).sum()), int((n_pos["Relapse_Event"] == 0).sum())
@@ -628,91 +675,110 @@ def main() -> None:
               ha="center", va="top", transform=ax_d.transAxes, fontsize=8.2, fontweight="bold", color=PAL["dark"])
     ax_d.set_title("d  NOPHO relapse comparison (external exploratory)", loc="left", fontsize=9.8, fontweight="bold", pad=8)
 
-    # ---- 6e: Cumulative event capture (cohort-colored, direct bar labels, no Tier 1-3) ----
+    # ---- 6e (Option 1): Within-WHO-HAEM5 subtype event/relapse rates ----
     ax_e = fig.add_subplot(gs[2, 0])
-    d_caps = [r["Capture_Pct"] for r in d_rows]
-    n_caps = [r["Capture_Pct"] for r in n_rows]
-    xg = np.array([0.0, 0.30, 0.60, 1.32, 1.62, 1.92])
-    cols_e = [PAL["navy"]] * 3 + [PAL["terracotta"]] * 3
-    bars_e = ax_e.bar(xg, d_caps + n_caps, width=0.22, color=cols_e, edgecolor=PAL["dark"], lw=0.6, alpha=0.90)
-    for bar, r in zip(bars_e, d_rows + n_rows):
-        ax_e.text(
-            bar.get_x() + bar.get_width() / 2.0, r["Capture_Pct"] + 2.2,
-            f"{r['Capture_Pct']:.0f}%\n({r['Events_Captured']}/{r['Total_Events']})",
-            ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=PAL["dark"],
-        )
-    ax_e.set_xticks(xg)
-    ax_e.set_xticklabels(
-        ["NCI HR", "+Subtype", "+Panel-\nneg", "Age-based\nNCI HR", "+Subtype", "+Panel-\nneg"],
-        fontsize=7.3, fontweight="bold", color=PAL["dark"],
-    )
-    ax_e.set_ylim(0, 118)
-    ax_e.set_ylabel("Events / relapses captured (%)", fontsize=8.6, fontweight="bold")
-    leg_e = [
-        Patch(facecolor=PAL["navy"], edgecolor=PAL["dark"], alpha=0.90, label=f"Discovery cohort (n={len(ev87)}; EFS events)"),
-        Patch(facecolor=PAL["terracotta"], edgecolor=PAL["dark"], alpha=0.90, label=f"NOPHO ALL 2008 (n={len(nv)}; relapses)"),
-    ]
-    ax_e.legend(handles=leg_e, loc="upper left", ncol=1, fontsize=7.2, frameon=True, facecolor="white", edgecolor="#E2E8F0")
-    ax_e.set_title("e  Cumulative event capture across risk and panel criteria", loc="left", fontsize=9.8, fontweight="bold", pad=10)
+    _, p_who_cmh = cmh_2x2(ev_who, "Panel_SNV_Neg", "Event_bin", "WHO_HAEM5_Group")
 
-    # ---- 6f: Grouped 3-block sensitivity summary (restored n=52 Subtyped EFS) ----
+    en_neg, en_pos = nv_etv6[nv_etv6["Panel242_Negative"] == 1], nv_etv6[nv_etv6["Panel242_Negative"] == 0]
+    a_e, b_e = int((en_neg["Relapse_Event"] == 1).sum()), int((en_neg["Relapse_Event"] == 0).sum())
+    c_e, d_e = int((en_pos["Relapse_Event"] == 1).sum()), int((en_pos["Relapse_Event"] == 0).sum())
+    or_etv6, lo_etv6, hi_etv6, p_etv6 = or_haldane(a_e, b_e, c_e, d_e)
+
+    e_rows = []
+    for g in WHO_ORDER:
+        sub = ev_who[ev_who["WHO_HAEM5_Group"] == g]
+        sn, sp = sub[sub["Panel_SNV_Neg"] == 1], sub[sub["Panel_SNV_Neg"] == 0]
+        kn, nn = int(sn["Event_bin"].sum()), len(sn)
+        kp, np_ = int(sp["Event_bin"].sum()), len(sp)
+        e_rows.append({
+            "Cohort": "Discovery (EFS)", "WHO_HAEM5_Group": g,
+            "Panel_Neg_Ev": kn, "Panel_Neg_N": nn, "Panel_Neg_Pct": 100.0 * kn / nn if nn > 0 else np.nan,
+            "Panel_Pos_Ev": kp, "Panel_Pos_N": np_, "Panel_Pos_Pct": 100.0 * kp / np_ if np_ > 0 else np.nan,
+        })
+    e_rows.append({
+        "Cohort": "NOPHO (Relapse)", "WHO_HAEM5_Group": "NOPHO ETV6::RUNX1",
+        "Panel_Neg_Ev": a_e, "Panel_Neg_N": a_e + b_e, "Panel_Neg_Pct": 100.0 * a_e / (a_e + b_e),
+        "Panel_Pos_Ev": c_e, "Panel_Pos_N": c_e + d_e, "Panel_Pos_Pct": 100.0 * c_e / (c_e + d_e),
+    })
+    e_df = pd.DataFrame(e_rows)
+
+    xe = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.45])
+    we = 0.36
+    for idx_r, (xi, row) in enumerate(zip(xe, e_rows)):
+        if row["Panel_Neg_N"] > 0:
+            ax_e.bar(xi - we / 2, row["Panel_Neg_Pct"], width=we, color=PAL["terracotta"], edgecolor="white", lw=0.6,
+                     label="Panel SNV/InDel-negative (higher risk)" if idx_r == 1 else None)
+            ax_e.text(xi - we / 2, row["Panel_Neg_Pct"] + 2.0, f"{row['Panel_Neg_Ev']}/{row['Panel_Neg_N']}",
+                      ha="center", va="bottom", fontsize=6.5, fontweight="bold", color=PAL["terracotta"])
+        else:
+            ax_e.text(xi - we / 2, 2.0, "n=0", ha="center", va="bottom", fontsize=6.2, color=PAL["muted"])
+        if row["Panel_Pos_N"] > 0:
+            ax_e.bar(xi + we / 2, row["Panel_Pos_Pct"], width=we, color=PAL["navy"], edgecolor="white", lw=0.6,
+                     label="Panel SNV/InDel-positive" if idx_r == 1 else None)
+            ax_e.text(xi + we / 2, row["Panel_Pos_Pct"] + 2.0, f"{row['Panel_Pos_Ev']}/{row['Panel_Pos_N']}",
+                      ha="center", va="bottom", fontsize=6.5, fontweight="bold", color=PAL["navy"])
+
+    ax_e.axvline(4.72, color="#94A3B8", ls="--", lw=1.0)
+    ax_e.set_xticks(xe)
+    ax_e.set_xticklabels(WHO_ORDER + ["NOPHO\nETV6::RUNX1"], fontsize=6.3, fontweight="bold", rotation=26, ha="right", rotation_mode="anchor")
+    ax_e.set_ylim(0, 128)
+    ax_e.set_ylabel("Event / relapse rate (%)", fontsize=8.6, fontweight="bold")
+    ax_e.text(2.0, 118, f"Discovery (n={len(ev_who)})\nWHO-strat. CMH P={p_who_cmh:.4f}", ha="center", va="top", fontsize=7.0, fontweight="bold", color=PAL["sig_red"] if p_who_cmh < 0.05 else PAL["dark"])
+    ax_e.text(5.45, 118, f"NOPHO (n={len(nv_etv6)})\nOR={or_etv6:.2f}\nP={p_etv6:.4f}", ha="center", va="top", fontsize=6.8, fontweight="bold", color=PAL["sig_red"] if p_etv6 < 0.05 else PAL["dark"])
+    ax_e.legend(loc="upper left", bbox_to_anchor=(0.0, 0.80), frameon=False, fontsize=7.0)
+    ax_e.set_title("e  Within-WHO-HAEM5 subtype event & relapse stratification", loc="left", fontsize=9.8, fontweight="bold", pad=10)
+
+    # ---- 6f: Grouped 3-block sensitivity summary (unified WHO-HAEM5口径) ----
     ax_f = fig.add_subplot(gs[2, 1])
-    ev_sub = ev87[ev87["Subtype_Tested"]].copy()
     hr_lm, lo_lm, hi_lm, p_lm = fit_survival_pair(lm72, "Landmark_EFS_Month", "Event_bin", "Panel_SNV_Neg")
 
-    s_neg, s_pos = ev_sub[ev_sub["Panel_SNV_Neg"] == 1], ev_sub[ev_sub["Panel_SNV_Neg"] == 0]
-    or_sub, lo_sub, hi_sub, p_sub = or_haldane(
-        int((s_neg["Event_bin"] == 1).sum()), int((s_neg["Event_bin"] == 0).sum()),
-        int((s_pos["Event_bin"] == 1).sum()), int((s_pos["Event_bin"] == 0).sum()),
-    )
-
     sens_rows = [
-        # Bottom-to-top display coordinates carefully spaced for 3 labeled group headers
-        {"Group": "External relapse (OR*)", "y": 0.0, "Label": f"NOPHO relapse\n(n={len(nv)})", "Metric": "OR*",
+        {"Group": "External relapse (OR*)", "y": 0.0, "Label": f"NOPHO ETV6::RUNX1\nrelapse (n={len(nv_etv6)})", "Metric": "OR*",
+         "Est": or_etv6, "Low": lo_etv6, "High": hi_etv6, "P": p_etv6, "P_Type": "Fisher", "Color": PAL["blina"]},
+        {"Group": "External relapse (OR*)", "y": 0.95, "Label": f"NOPHO all relapse\n(n={len(nv)})", "Metric": "OR*",
          "Est": orr_n, "Low": olo_n, "High": ohi_n, "P": op_n, "P_Type": "Fisher", "Color": PAL["blina"]},
-        {"Group": "Binary clinical outcomes (OR*)", "y": 1.3, "Label": f"Day 46 Dual MRD\n(n={len(chk84)})", "Metric": "OR*",
+        {"Group": "Binary clinical outcomes (OR*)", "y": 2.20, "Label": f"Day 46 Dual MRD\n(n={len(chk84)})", "Metric": "OR*",
          "Est": or_mrd, "Low": lo_mrd, "High": hi_mrd, "P": p_mrd, "P_Type": "Fisher", "Color": PAL["hsct"]},
-        {"Group": "Binary clinical outcomes (OR*)", "y": 2.25, "Label": f"Subtyped EFS\n(n={len(ev_sub)}; sep.*)", "Metric": "OR*",
-         "Est": or_sub, "Low": lo_sub, "High": hi_sub, "P": p_sub, "P_Type": "Fisher", "Color": PAL["hsct"]},
-        {"Group": "Survival associations (Cox HR)", "y": 3.55, "Label": f"MRD-neg subgroup\nEFS (n={len(lm72)})", "Metric": "Cox HR",
+        {"Group": "Survival associations (Cox HR)", "y": 3.45, "Label": f"MRD-neg subgroup\nEFS (n={len(lm72)})", "Metric": "Cox HR",
          "Est": hr_lm, "Low": lo_lm, "High": hi_lm, "P": p_lm, "P_Type": "LR", "Color": PAL["hsct"]},
-        {"Group": "Survival associations (Cox HR)", "y": 4.5, "Label": f"Full EFS\n(discovery cohort, n={len(ev87)})", "Metric": "Cox HR",
+        {"Group": "Survival associations (Cox HR)", "y": 4.40, "Label": f"WHO-HAEM5-classified\nEFS (n={len(ev_who)})", "Metric": "Cox HR",
+         "Est": hr_who, "Low": lo_who, "High": hi_who, "P": p_who_lr_strat, "P_Type": "Strat. LR", "Color": PAL["hsct"]},
+        {"Group": "Survival associations (Cox HR)", "y": 5.35, "Label": f"Full EFS\n(discovery, n={len(ev87)})", "Metric": "Cox HR",
          "Est": hr_c, "Low": lo_c, "High": hi_c, "P": plr_c, "P_Type": "LR", "Color": PAL["hsct"]},
     ]
     ax_f.axvline(1.0, color=PAL["muted"], ls="--", lw=0.95, zorder=1)
-    ax_f.axhline(0.75, color="#CBD5E1", ls=":", lw=0.95)
-    ax_f.axhline(3.00, color="#CBD5E1", ls=":", lw=0.95)
+    ax_f.axhline(1.62, color="#CBD5E1", ls=":", lw=0.95)
+    ax_f.axhline(2.85, color="#CBD5E1", ls=":", lw=0.95)
     ax_f.set_xscale("log")
 
-    # Section subheaders cleanly placed above each block
     for y_hdr, hdr_txt in [
-        (5.05, "Survival associations (Cox HR)"),
-        (2.80, "Binary clinical outcomes (OR*)"),
-        (0.55, "External relapse (OR*)"),
+        (5.92, "Survival associations (Cox HR)"),
+        (2.65, "Binary clinical outcomes (OR*)"),
+        (1.42, "External relapse (OR*)"),
     ]:
         ax_f.text(0.01, y_hdr, hdr_txt, transform=ax_f.get_yaxis_transform(), ha="left", va="center",
-                  fontsize=7.3, fontweight="bold", color=PAL["muted"])
+                  fontsize=7.2, fontweight="bold", color=PAL["muted"])
 
     for r in sens_rows:
         yi = r["y"]
         est, lo, hi = max(float(r["Est"]), 1e-2), max(float(r["Low"]), 1e-2), max(float(r["High"]), float(r["Est"]))
         ax_f.errorbar(est, yi, xerr=[[max(0.0, est - lo)], [max(0.0, hi - est)]],
-                      fmt="o", color=r["Color"], capsize=3.2, lw=1.45, ms=6.2, zorder=3)
+                      fmt="o", color=r["Color"], capsize=3.0, lw=1.4, ms=6.0, zorder=3)
         p_col = PAL["sig_red"] if r["P"] < 0.05 else PAL["dark"]
         ax_f.text(
-            0.99, yi + 0.16,
+            0.99, yi + 0.14,
             f"{r['Metric']} {est:.2f} [{lo:.2f}–{hi:.2f}] ({r['P_Type']} P={r['P']:.3f})",
             transform=ax_f.get_yaxis_transform(), ha="right", va="bottom",
-            fontsize=6.9, fontweight="bold" if r["P"] < 0.05 else "normal", color=p_col,
+            fontsize=6.7, fontweight="bold" if r["P"] < 0.05 else "normal", color=p_col,
         )
     ax_f.set_yticks([r["y"] for r in sens_rows])
-    ax_f.set_yticklabels([r["Label"] for r in sens_rows], fontsize=7.6, fontweight="bold", color=PAL["dark"])
+    ax_f.set_yticklabels([r["Label"] for r in sens_rows], fontsize=7.3, fontweight="bold", color=PAL["dark"])
     ax_f.set_xlim(0.20, 1500.0)
-    ax_f.set_ylim(-0.55, 5.45)
+    ax_f.set_ylim(-0.55, 6.25)
     ax_f.set_xlabel("Effect size: Panel SNV/InDel-negative vs positive (log scale)", fontsize=8.3, fontweight="bold")
     ax_f.set_title("f  Sensitivity summary (non-equivalent scales)", loc="left", fontsize=9.8, fontweight="bold", pad=10)
 
-    fig.subplots_adjust(left=0.11, right=0.97, top=0.95, bottom=0.06)
+    fig.subplots_adjust(left=0.10, right=0.97, top=0.95, bottom=0.06)
     fig.savefig(OUT_PDF, format="pdf", bbox_inches="tight", pad_inches=0.24)
     fig.savefig(OUT_PNG, format="png", dpi=600, bbox_inches="tight", pad_inches=0.24)
     plt.close(fig)
@@ -725,19 +791,19 @@ def main() -> None:
                 pd.concat([t_mrd_5.assign(Endpoint="Day46_Dual_MRD"), t_esc_5.assign(Endpoint="Blina_or_HSCT")], ignore_index=True))
     write_sheet(wb, "6b_All12_Features_Full", "Supplementary Reference: All 12 Pre-specified Fig. 2-5 Features",
                 pd.concat([t_mrd_all.assign(Endpoint="Day46_Dual_MRD"), t_esc_all.assign(Endpoint="Blina_or_HSCT")], ignore_index=True))
-    write_sheet(wb, "6c_Discovery_EFS_n87", f"Fig. 6c: Panel87 EFS by Clean-QC SNV/InDel Status (HR={hr_c:.2f}, log-rank P={plr_c:.4f})",
-                ev87[["Patient_ID", "Panel_SNV_Neg", "EFS_Month", "Event_bin"]])
+    write_sheet(wb, "6c_Discovery_EFS_Full_and_WHO", f"Fig. 6c: Full (n={len(ev87)}, LR P={plr_c:.4f}) & WHO-HAEM5-Classified (n={len(ev_who)}, Strat. LR P={p_who_lr_strat:.4f})",
+                ev87[["Patient_ID", "WHO_HAEM5_Group", "Panel_SNV_Neg", "EFS_Month", "Event_bin"]])
     write_sheet(wb, "6d_NOPHO_Relapse", f"Fig. 6d: NOPHO ALL 2008 Relapse by Panel242_Negative (OR={orr_n:.2f}, Fisher P={op_n:.4f})",
-                nv[["Patient_ID", "Panel242_Negative", "Relapse_Event"]])
-    write_sheet(wb, "6e_Cumulative_Capture", "Fig. 6e: Cumulative Event Capture Across Risk and Panel Criteria", cap_df)
+                nv[["Patient_ID", "WHO_HAEM5_Group", "Panel242_Negative", "Relapse_Event"]])
+    write_sheet(wb, "6e_Within_WHO_Subtype_Rates", f"Fig. 6e: Within-WHO-HAEM5 Event/Relapse Rates (Discovery CMH P={p_who_cmh:.4f}; NOPHO ETV6::RUNX1 Fisher P={p_etv6:.4f})", e_df)
     write_sheet(wb, "6f_Sensitivity_Summary", "Fig. 6f: Grouped Sensitivity Summary (Survival Cox HR vs Binary OR*)", pd.DataFrame(sens_rows).drop(columns=["y", "Color"]))
     wb.save(OUT_XLSX)
 
     print(f"OK: {OUT_PDF}")
     print(f"OK: {OUT_PNG}")
     print(f"OK: {OUT_XLSX}")
-    print("[6e] Cumulative capture:\n" + cap_df[["Cohort", "Step", "Events_Captured", "Total_Events", "Capture_Pct"]].to_string(index=False))
-    print("[6f] Sensitivity summary:\n" + pd.DataFrame(sens_rows)[["Group", "Metric", "Est", "Low", "High", "P", "P_Type"]].to_string(index=False))
+    print(f"[6c] Full EFS (n={len(ev87)}): HR={hr_c:.2f} [{lo_c:.2f}-{hi_c:.2f}], LR P={plr_c:.4f} | WHO-HAEM5 (n={len(ev_who)}): HR={hr_who:.2f} [{lo_who:.2f}-{hi_who:.2f}], WHO-strat LR P={p_who_lr_strat:.4f}")
+    print(f"[6e] Discovery WHO-strat CMH P={p_who_cmh:.4f} | NOPHO ETV6::RUNX1 (n={len(nv_etv6)}): 3/41 vs 2/182, OR={or_etv6:.2f} [{lo_etv6:.2f}-{hi_etv6:.2f}], Fisher P={p_etv6:.4f}")
 
 
 if __name__ == "__main__":
