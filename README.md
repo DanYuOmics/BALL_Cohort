@@ -95,12 +95,12 @@ All 83 finalized scripts (50 Python, 19 Bash, 14 R) are organized into six seque
 
 | Script | Description |
 | :--- | :--- |
-| `code_nc131_low_vaf_ablation_pilot.py` | Run pilot low-VAF (`<0.05`) mutation ablation analysis to test subclonal burden stability. |
+| `code_nc131_low_vaf_ablation_pilot.py` | Run pilot low-VAF (`<0.05`) mutation ablation analysis to test subclonal mutation count stability. |
 | `code_nc132_low_vaf_random_ablation_control.py` | Run 200-permutation patient-matched random-ablation controls against low-VAF removal. |
 | `code_nc137_low_vaf_cluster_breakdown_and_perm.py` | Break down low-VAF mutations by clonal cluster and execute permutation testing. |
 | `code_nc183_fig3_final_complete.py` | Generate finalized **Fig. 3** (clonal architecture, VAF/CCF calibration, and sensitivity analyses). |
 | `code_nc184_nopho_vaf025_sensitivity.py` | Evaluate `VAF < 0.25` sensitivity in the external NOPHO ALL 2008 cohort. |
-| `code_nc185_figs3_complete.py` | Generate finalized **Fig. S3** (supplementary clonal architecture and ablation controls). |
+| `code_nc185_figs3_complete.py` | Generate finalized **Supplementary Fig. 2** (supplementary clonal architecture and ablation controls). |
 
 ### `05_scrna_and_vdj/` (30 scripts)
 
@@ -130,7 +130,7 @@ All 83 finalized scripts (50 Python, 19 Bash, 14 R) are organized into six seque
 | `code_nc135_stage_transcriptional_programs.py` | Quantify developmental-stage transcriptional programmes across B-cell states. |
 | `code_nc173_within_state_baalc_audit.py` | Audit within-state `BAALC` expression shifts versus compositional confounding. |
 | `code_nc187_fig4_noC0_noBlina.py` | Generate finalized **Fig. 4** (B-cell maturation states, `BAALC`, and V(D)J; excluding C0 and blinatumomab sensitivity checks). |
-| `code_nc208_figs4_noC0.py` | Generate finalized **Fig. S4** (supplementary scRNA-seq and repertoire figures excluding C0). |
+| `code_nc208_figs4_noC0.py` | Generate finalized **Supplementary Fig. 3** (supplementary scRNA-seq and repertoire figures excluding C0). |
 | `vdj_upstream/02run_mixcr_parallel.sh` | Run MiXCR bulk V(D)J repertoire alignment and clonotype assembly in parallel. |
 | `vdj_upstream/03alignment_summary.sh` | Summarize MiXCR alignment and clonotype yield across bulk V(D)J libraries. |
 | `vdj_upstream/04low_alignment_ddn_sample.sh` | Inspect and diagnose low-alignment V(D)J samples. |
@@ -155,10 +155,10 @@ All 83 finalized scripts (50 Python, 19 Bash, 14 R) are organized into six seque
 | `code_nc178_fig2_cytoband_final.py` | Generate finalized **Fig. 2** (SNV/indel and cytoband CNV landscape; imports formatting helpers from internal helper `code_nc122_figure2_final_complete.py`). |
 | `code_nc197_fig5_locked_abcd_v3.py` | Generate finalized **Fig. 5** (cross-modal integration of genomic and transcriptional states). |
 | `code_nc198_export_fig5_complete_excel_v2.py` | Export source data and statistical tables corresponding to finalized **Fig. 5**. |
-| `code_nc199_figs5_complete.py` | Generate finalized **Fig. S5** (supplementary cross-modal association panels). |
+| `code_nc199_figs5_complete.py` | Generate finalized **Supplementary Fig. 4** (supplementary cross-modal association panels). |
 | `code_nc202_mrdneg_landmark_audit.py` | Perform landmark survival audit within the Day 46 MRD-negative subgroup. |
 | `code_nc206_fig6_final_v3.py` | Generate finalized **Fig. 6** (clinical swimmer plot, MRD stratification, and outcome models; reads `clinical data perfect 20261229_with_tx_timeline.xlsx` for treatment start-date columns). |
-| `code_nc207_figs6_only.py` | Generate finalized **Fig. S6** (supplementary clinical outcome and sensitivity plots). |
+| `code_nc207_figs6_only.py` | Generate finalized **Supplementary Fig. 5** (supplementary clinical outcome and sensitivity plots). |
 
 ## 5. Data Availability
 
@@ -166,7 +166,7 @@ Raw sequencing data (targeted panel-seq, WES, scRNA-seq, and bulk V(D)J repertoi
 
 ## 6. Reproducibility Notes
 
-* Fixed random seeds are applied to stochastic steps (`42` for Monte Carlo Fisher–Freeman–Halton tests, UMAP subsampling, and general jitter; `52` for Fig. 4 jitter; `12`/`24` for Fig. 5b–c jitter; `7` for Fig. S5c jitter; `101`/`102` for Fig. 6b stratified bootstraps).
+* Fixed random seeds are applied to stochastic steps (`42` for Monte Carlo Fisher–Freeman–Halton tests, UMAP subsampling, and general jitter; `52` for Fig. 4 jitter; `12`/`24` for Fig. 5b–c jitter; `7` for Supplementary Fig. 4c jitter; `101`/`102` for Fig. 6b stratified bootstraps).
 * `code_nc206_fig6_final_v3.py` reads `clinical data perfect 20261229_with_tx_timeline.xlsx`, which supplements the core clinical metadata table (`clinical data perfect 202061119.xlsx`) with blinatumomab and HSCT start-date columns; all core MRD and panel-seq denominators match as verified by `code_nc112_audit_mrd_denominator.py`.
 
 ## License
