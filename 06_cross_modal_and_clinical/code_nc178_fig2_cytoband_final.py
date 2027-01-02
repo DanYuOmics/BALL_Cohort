@@ -81,6 +81,40 @@ def cox_hr_ci(time_arr, event_arr, x_arr, max_iter=25):
     return float(np.exp(beta)), float(np.exp(beta - 1.96 * se)), float(np.exp(beta + 1.96 * se))
 
 
+
+def exact_mc_rxc_ffh(table_rxc, n_sim=50000, seed=42):
+    """Two-sided Monte Carlo Fisher-Freeman-Halton exact test for R x C tables."""
+    tab = np.asarray(table_rxc, dtype=int)
+    tab = tab[tab.sum(axis=1) > 0, :]
+    tab = tab[:, tab.sum(axis=0) > 0]
+    if tab.shape[0] < 2 or tab.shape[1] < 2:
+        return np.nan
+    if tab.shape == (2, 2):
+        return float(stats.fisher_exact(tab, alternative="two-sided")[1])
+    n_tot = int(tab.sum())
+    row_sums, col_sums = tab.sum(axis=1), tab.sum(axis=0)
+    n_rows, n_cols = tab.shape
+    log_fact = np.zeros(n_tot + 1, dtype=float)
+    log_fact[1:] = np.cumsum(np.log(np.arange(1, n_tot + 1)))
+    obs_kernel = -np.sum(log_fact[tab])
+    col_pool = np.repeat(np.arange(n_cols, dtype=np.int16), col_sums)
+    col_idx = np.arange(n_cols, dtype=np.int16)[None, None, :]
+    row_bounds = np.concatenate([[0], np.cumsum(row_sums)])
+    rng = np.random.default_rng(seed)
+    extreme_cnt = done = 0
+    while done < n_sim:
+        b = min(5000, n_sim - done)
+        perms = rng.permuted(np.broadcast_to(col_pool, (b, n_tot)), axis=1)
+        sim_kernel = np.zeros(b, dtype=float)
+        for r_i in range(n_rows):
+            sl = perms[:, row_bounds[r_i]:row_bounds[r_i + 1]]
+            counts_r = (sl[:, :, None] == col_idx).sum(axis=1)
+            sim_kernel -= np.sum(log_fact[counts_r], axis=1)
+        extreme_cnt += int(np.sum(sim_kernel <= obs_kernel + 1e-12))
+        done += b
+    return float((extreme_cnt + 1) / (n_sim + 1))
+
+
 def load_cytoband_matrix(panel_ids):
     assert os.path.exists(CYTOBAND_XLSX), f"Missing {CYTOBAND_XLSX}"
     bmat = pd.read_excel(CYTOBAND_XLSX, sheet_name="Patient_Cytoband_Matrix")
@@ -167,6 +201,22 @@ def main():
     df87["PyClone_Architecture_Evaluable"] = np.where(df87["PyClone_Input_Mutation_Count"] > 0, "Yes", "No")
     df87["SNV_Silent"] = (df87["Detected_SNV_InDel_Count"] == 0).astype(int)
     df87["Cytoband_Count"] = df87["Sample_ID"].map(bmat.sum(axis=1)).fillna(0).astype(int)
+    who_grp = []
+    for ms, gb in zip(df87["Molecular_Subtype_Clean"], df87["GBanding_Track"]):
+        ms_s, ms_u, gb_s = str(ms).strip(), str(ms).strip().upper(), str(gb).strip()
+        if "High-Hyperdiploid" in gb_s or "HYPERDIPLOID" in ms_u:
+            who_grp.append("High hyperdiploidy")
+        elif ms_s == "Untested":
+            who_grp.append("B-ALL, NFC (Untested)")
+        elif "ETV6" in ms_u and "RUNX1" in ms_u:
+            who_grp.append("ETV6::RUNX1 fusion")
+        elif any(k in ms_u for k in ["TCF3", "KMT2A", "BCR::ABL1", "BCR-ABL1", "IAMP21", "HYPODIPLOID"]):
+            who_grp.append("TCF3::PBX1 / KMT2A / BCR::ABL1")
+        elif ms_s in ["Unclassified", "B-ALL, NOS", "NOS"]:
+            who_grp.append("B-ALL, NOS")
+        else:
+            who_grp.append("Other defined genetic abnormalities")
+    df87["WHO_HAEM5_Group"] = who_grp
 
     # Verify DDN24002785 fields explicitly
     ddn = df87[df87["Sample_ID"] == "DDN24002785"]
@@ -436,18 +486,34 @@ def main():
     ax_d1.spines["top"].set_visible(False); ax_d1.spines["right"].set_visible(False); ax_d1.tick_params(labelsize=8.4)
     ax_d1.set_title("d  SNV-Negative vs. Mutation-Positive Baseline Clinical & Genomic Context", loc="left", fontsize=10.8, fontweight="bold", color=P["dark_text"], pad=16)
 
+    who_order_d2 = [
+        ("High hyperdiploidy", P["coral"]),
+        ("ETV6::RUNX1 fusion", P["navy"]),
+        ("TCF3::PBX1 / KMT2A / BCR::ABL1", "#8491B4"),
+        ("Other defined genetic abnormalities", P["cyan"]),
+        ("B-ALL, NOS", "#94A3B8"),
+    ]
+    who_names = [x[0] for x in who_order_d2]
+    g_sil_who = g_sil[g_sil["WHO_HAEM5_Group"].isin(who_names)]
+    g_mut_who = g_mut[g_mut["WHO_HAEM5_Group"].isin(who_names)]
+    ct_d2 = np.array([
+        [int((g_sil_who["WHO_HAEM5_Group"] == w).sum()), int((g_mut_who["WHO_HAEM5_Group"] == w).sum())]
+        for w in who_names
+    ])
+    p_d2_who = exact_mc_rxc_ffh(ct_d2, n_sim=50000, seed=42)
     bottoms_d2 = np.zeros(2)
-    for m_lbl, m_col in [("Defined Subtype", P["navy"]), ("Unclassified (Tested)", "#64748B"), ("Untested", "#CBD5E1")]:
-        pcts = np.array([100.0 * (g_sil["Strict_Subtype_Macro"] == m_lbl).mean(), 100.0 * (g_mut["Strict_Subtype_Macro"] == m_lbl).mean()])
-        ax_d2.bar([0, 1], pcts, bottom=bottoms_d2, width=0.40, color=m_col, edgecolor="white", linewidth=0.5, label=m_lbl)
+    for (w_lbl, w_col), row_cnt in zip(who_order_d2, ct_d2):
+        pcts = np.array([100.0 * row_cnt[0] / len(g_sil_who), 100.0 * row_cnt[1] / len(g_mut_who)])
+        ax_d2.bar([0, 1], pcts, bottom=bottoms_d2, width=0.40, color=w_col, edgecolor="white", linewidth=0.5, label=w_lbl)
         for xi_b, p_v in enumerate(pcts):
             if p_v >= 10.0:
-                ax_d2.text(xi_b, bottoms_d2[xi_b] + p_v / 2.0, f"{p_v:.1f}%", ha="center", va="center", fontsize=8.0, fontweight="bold", color="white" if m_lbl != "Untested" else "#0F172A")
+                ax_d2.text(xi_b, bottoms_d2[xi_b] + p_v / 2.0, f"{p_v:.1f}%", ha="center", va="center", fontsize=7.6, fontweight="bold", color="white" if w_lbl != "B-ALL, NOS" else "#0F172A")
         bottoms_d2 += pcts
     ax_d2.set_xlim(-0.55, 1.55); ax_d2.set_xticks([0, 1])
-    ax_d2.set_xticklabels([f"SNV-neg\n(n={len(g_sil)})", f"Mut-pos\n(n={len(g_mut)})"], fontsize=8.6, fontweight="bold")
-    ax_d2.set_ylim(0, 136); ax_d2.set_ylabel("Molecular Subtype (%)", fontsize=9.0, fontweight="bold")
-    ax_d2.legend(frameon=False, fontsize=7.5, loc="upper center", bbox_to_anchor=(0.5, 1.05), ncol=1)
+    ax_d2.set_xticklabels([f"SNV-neg\n(n={len(g_sil_who)})", f"Mut-pos\n(n={len(g_mut_who)})"], fontsize=8.4, fontweight="bold")
+    ax_d2.set_ylim(0, 152); ax_d2.set_ylabel("WHO-HAEM5 Subtype (%)", fontsize=8.8, fontweight="bold")
+    ax_d2.text(0.5, 102, f"Exact 5×2 FFH (n={len(g_sil_who)+len(g_mut_who)}): {nc122.format_pval(p_d2_who)}", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=P["dark_text"])
+    ax_d2.legend(frameon=False, fontsize=6.4, loc="upper center", bbox_to_anchor=(0.5, 1.07), ncol=1, labelspacing=0.22, handlelength=1.0)
     ax_d2.spines["top"].set_visible(False); ax_d2.spines["right"].set_visible(False); ax_d2.tick_params(labelsize=8.4)
 
     cnv_sil = g_sil["Cytoband_Count"].values
@@ -505,7 +571,7 @@ def main():
     p2c = mut_pyc_df[["sample_id", "gene", "VAF_Clean", "Cluster_Mean_CCF"]].sort_values("VAF_Clean").reset_index(drop=True)
     p2d = df87[[
         "Sample_ID", "SNV_Silent", "Detected_SNV_InDel_Count", "PyClone_Input_Mutation_Count",
-        "PyClone_Architecture_Evaluable", "WBC_Num", "Strict_Subtype_Macro", "Cytoband_Count",
+        "PyClone_Architecture_Evaluable", "WBC_Num", "WHO_HAEM5_Group", "Strict_Subtype_Macro", "Cytoband_Count",
     ]].rename(columns={"Strict_Subtype_Macro": "Molecular_Subtype_Macro"})
 
     wb = openpyxl.Workbook()
